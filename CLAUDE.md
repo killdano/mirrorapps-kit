@@ -27,7 +27,9 @@ Compose, minSdk 26: the lower of the two apps). Packages:
   works out which app a report is about), `FeedbackSession` (the chat,
   attachments, voice), `FeedbackTransport` (SSE to the hub),
   `DiagnosticBundle` (host contributors plus redacted logs), `media/`
-  (photo picker reading, voice recording, uploads).
+  (photo picker reading, voice recording, uploads). The host's "Share my
+  …" rows (`FeedbackOptions.sharing`) sit at the top of the chat list,
+  under "Logs in bug reports", and scroll with the chat.
 - `sessions`: `SessionRecorder` (one per app: windows, idle-window
   dropping, upload queue, enabled and consent), `SessionChunks` (the pure
   half), the "Share my …" row and dialogs with host wording.

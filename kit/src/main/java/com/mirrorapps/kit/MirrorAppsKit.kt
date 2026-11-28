@@ -153,6 +153,11 @@ data class KitHost(
  *   (warnings and up) next to the host log. MirrorMsg turns it off: its
  *   native bridges write to logcat without the app's scrubbing, so only its
  *   own scrubbed log goes in a report.
+ * @property sharing The host's "Share my …" rows, drawn at the top of the
+ *   chat under "Logs in bug reports" and scrolling with it, so a user can
+ *   turn sharing on where they think of helping. Usually one
+ *   [com.mirrorapps.kit.sessions.SessionSharingSection] per recorder; a row
+ *   draws nothing when it doesn't apply (no credential). Null: none.
  */
 class FeedbackOptions(
     val logsMode: () -> LogsMode = { LogsMode.REDACTED },
@@ -165,6 +170,7 @@ class FeedbackOptions(
         "report you start, never on their own. You can change this at the top of the chat.",
     val app: String? = null,
     val logcat: Boolean = true,
+    val sharing: (@Composable () -> Unit)? = null,
 )
 
 /** How much of the log goes into a bug report. */
