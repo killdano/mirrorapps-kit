@@ -92,6 +92,9 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
     var showAttachMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val standIn = FeedbackSession.usingStandIn
+    // The host's "Share my …" rows: the list's first item, before the chat.
+    val sharing = config.feedback.sharing
+    val headerItems = if (sharing != null) 1 else 0
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -113,7 +116,7 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
     // Follow the reply as it streams in.
     val lastLength = chat.lastOrNull()?.text?.length ?: 0
     LaunchedEffect(chat.size, lastLength) {
-        if (chat.isNotEmpty()) listState.scrollToItem(chat.lastIndex)
+        if (chat.isNotEmpty()) listState.scrollToItem(chat.lastIndex + headerItems)
     }
 
     // The recording timer.
@@ -154,6 +157,12 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (sharing != null) {
+                // Chat item keys are Ints, so this one can't collide.
+                item(key = "sharing") {
+                    Column(modifier = Modifier.fillMaxWidth()) { sharing() }
+                }
+            }
             items(chat, key = { it.id }) { item ->
                 ChatItem(
                     item = item,
