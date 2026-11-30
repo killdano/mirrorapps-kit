@@ -131,6 +131,14 @@ class MediaClientTest {
         assertEquals("/v1/media/m_20261118_0123456789abcdef", server.takeRequest().path)
     }
 
+    @Test fun `state reads why a transcription failed`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody("""{"status":"failed","transcript":null,"kind":"audio","error":"transcription timed out"}"""),
+        )
+        val s = client().state("m_20261118_0123456789abcdef")
+        assertEquals(MediaState("failed", null, "transcription timed out"), s)
+    }
+
     @Test fun `range header gives the next offset`() {
         assertEquals(0L, ResumableRange.nextOffset(null))
         assertEquals(0L, ResumableRange.nextOffset(""))

@@ -384,7 +384,7 @@ private fun AttachmentRow(a: FeedbackSession.Attachment, c: KitColors) {
     val status = when (a.state) {
         FeedbackSession.AttachState.UPLOADING -> "Uploading ${(a.progress * 100).toInt()}%"
         FeedbackSession.AttachState.TRANSCRIBING -> "Transcribing…"
-        FeedbackSession.AttachState.READY -> "Ready"
+        FeedbackSession.AttachState.READY -> a.note ?: "Ready"
         FeedbackSession.AttachState.FAILED -> a.error ?: "Failed"
     }
     Row(
@@ -460,7 +460,7 @@ private fun ChatItem(item: FeedbackSession.Item, typing: Boolean, colors: KitCol
             ) {
                 if (item.thumbs.isNotEmpty()) {
                     SentThumbs(item.thumbs)
-                    if (item.text.isNotEmpty() || item.attachments.isNotEmpty()) {
+                    if (item.text.isNotEmpty() || item.attachments.isNotEmpty() || item.transcribing) {
                         Spacer(modifier = Modifier.height(8.dp))
                     }
                 }
@@ -473,6 +473,11 @@ private fun ChatItem(item: FeedbackSession.Item, typing: Boolean, colors: KitCol
                         color = c.accentFg,
                         fontSize = 11.sp,
                     )
+                }
+                if (item.transcribing) {
+                    // Sent before the voice message's words were back; the
+                    // words take this line's place when they arrive.
+                    Text(text = "Transcribing…", color = c.accentFg, fontSize = 11.sp)
                 }
             }
         }
