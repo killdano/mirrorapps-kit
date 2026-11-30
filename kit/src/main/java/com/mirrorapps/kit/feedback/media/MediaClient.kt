@@ -50,8 +50,11 @@ sealed class MediaUpload {
     data class Failed(val message: String) : MediaUpload()
 }
 
-/** `GET /v1/media/<id>`. */
-data class MediaState(val status: String, val transcript: String?)
+/**
+ * `GET /v1/media/<id>`. [error] is the backend's reason when [status] is
+ * `failed` (for the log; not for the user), else null.
+ */
+data class MediaState(val status: String, val transcript: String?, val error: String? = null)
 
 /** Uploads media for the Feedback tab and reads back its transcript. */
 interface MediaClient {
@@ -169,6 +172,7 @@ class HttpMediaClient(
         MediaState(
             status = j.optString("status"),
             transcript = if (j.has("transcript") && !j.isNull("transcript")) j.optString("transcript") else null,
+            error = if (j.has("error") && !j.isNull("error")) j.optString("error").ifEmpty { null } else null,
         )
     }
 

@@ -13,6 +13,7 @@ import com.mirrorapps.kit.feedback.media.MediaSource
 import com.mirrorapps.kit.feedback.media.MediaUpload
 import com.mirrorapps.kit.feedback.media.Thumbnails
 import com.mirrorapps.kit.feedback.media.VoiceRecorder
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,6 +50,9 @@ object FeedbackSession {
     private const val TRANSCRIPT_WAIT_MS = 3L * 60L * 1000L
     private const val TRANSCRIPT_POLL_MS = 3_000L
 
+    /** Status line when a sent voice message's words didn't come back. */
+    private const val NO_WORDS = "Couldn't make out the voice message's words. The recording was sent as it is."
+
     enum class Role { USER, AGENT, STATUS }
 
     data class Item(
@@ -64,6 +68,8 @@ object FeedbackSession {
         val attachments: List<String> = emptyList(),
         /** Previews of the pictures and videos the user attached, in order. */
         val thumbs: List<Bitmap> = emptyList(),
+        /** Sent before its voice message's words came back: they're still coming. */
+        val transcribing: Boolean = false,
     )
 
     enum class AttachState { UPLOADING, TRANSCRIBING, READY, FAILED }
@@ -79,6 +85,8 @@ object FeedbackSession {
         val error: String? = null,
         /** A small preview of a picture or video, once it's been read. */
         val thumb: Bitmap? = null,
+        /** Shown instead of "Ready": a voice message that came back without words. */
+        val note: String? = null,
     ) {
         /** Uploaded: it can go with a message (a transcript may still be coming). */
         val sendable: Boolean get() = mediaId != null && (state == AttachState.READY || state == AttachState.TRANSCRIBING)
@@ -140,6 +148,12 @@ object FeedbackSession {
     private var nextId = 0
     private var lastActivityMs = 0L
     private val uploads = HashMap<Int, Job>()
+
+    /**
+     * Voice messages still being transcribed, by attachment id: their words,
+     * or "" when none come. A message sent before they're back waits for them.
+     */
+    private val transcripts = HashMap<Int, CompletableDeferred<String>>()
     private var voice: VoiceRecorder? = null
 
     /** True when replies come from the host's stand-in. */
@@ -224,13 +238,18 @@ object FeedbackSession {
         return _draft.value.isNotBlank() || atts.any { it.sendable }
     }
 
-    /** Sends the text box and the uploaded attachments. */
+    /**
+     * Sends the text box and the uploaded attachments. A voice message still
+     * being transcribed holds the message (shown at once, marked
+     * "Transcribing…") until its words are back, so they go as its text.
+     */
     fun send(context: Context) {
         if (!canSend()) return
         val ctx = context.applicationContext
         val text = _draft.value.trim()
         val sending = _attachments.value.filter { it.sendable }.take(MAX_MEDIA)
         val mediaIds = sending.mapNotNull { it.mediaId }
+        val waiting = sending.mapNotNull { transcripts[it.id] }
         _draft.value = ""
         // Sent ones leave the composer; failed ones go too (nothing to retry).
         _attachments.value = _attachments.value.filter { a ->
@@ -238,22 +257,35 @@ object FeedbackSession {
         }
         _busy.value = true
         lastActivityMs = System.currentTimeMillis()
+        val itemId = nextId++
         append(
             Item(
-                nextId++,
+                itemId,
                 Role.USER,
                 text,
                 attachments = sending.filter { it.thumb == null }.map { it.label },
                 thumbs = sending.mapNotNull { it.thumb },
+                transcribing = waiting.isNotEmpty(),
             ),
         )
         val about = app.value
         scope.launch {
+            var full = text
+            if (waiting.isNotEmpty()) {
+                log.i(TAG, "send: waiting for ${waiting.size} voice transcript(s)")
+                val words = waiting.map { it.await() }
+                full = VoiceWords.append(text, words)
+                update(itemId) { it.copy(text = full, transcribing = false) }
+                val heard = words.count { it.isNotBlank() }
+                log.i(TAG, "send: $heard of ${waiting.size} transcript(s) back, ${full.length} chars")
+                if (heard < waiting.size) status(NO_WORDS)
+                lastActivityMs = System.currentTimeMillis()
+            }
             val bundle = if (sessionId == null) {
                 DiagnosticBundle.build(ctx, about, hostLogsMode()).also { _lastBundle.value = it }
             } else null
             log.i(TAG, "send: app=$about first=${bundle != null} media=${mediaIds.size} standIn=$usingStandIn")
-            collectReply(transport().send(FeedbackMessage(about, sessionId, text, bundle, mediaIds)), ctx)
+            collectReply(transport().send(FeedbackMessage(about, sessionId, full, bundle, mediaIds)), ctx)
         }
     }
 
@@ -407,42 +439,60 @@ object FeedbackSession {
                         progress = 1f,
                     )
                 }
-                if (transcribing && source.kind == MediaKind.AUDIO) awaitTranscript(id, result.mediaId)
+                if (transcribing && source.kind == MediaKind.AUDIO) {
+                    val words = CompletableDeferred<String>()
+                    transcripts[id] = words
+                    try {
+                        words.complete(awaitTranscript(id, result.mediaId))
+                    } finally {
+                        // Removed from the composer (cancelled): a message
+                        // waiting on it goes without its words.
+                        words.complete("")
+                        transcripts.remove(id)
+                    }
+                }
             }
         }
         uploads.remove(id)
     }
 
-    /** Polls until the voice message is transcribed, then puts the words in the text box. */
-    private suspend fun awaitTranscript(id: Int, mediaId: String) {
+    /**
+     * Polls until the voice message is transcribed and returns its words, or
+     * "" when there are none. While the attachment is still in the composer,
+     * the words go in the text box; once it's been sent, the waiting message
+     * takes them (see [send]).
+     */
+    private suspend fun awaitTranscript(id: Int, mediaId: String): String {
         val until = System.currentTimeMillis() + TRANSCRIPT_WAIT_MS
         while (System.currentTimeMillis() < until) {
             delay(TRANSCRIPT_POLL_MS)
-            if (_attachments.value.none { it.id == id }) return
             val s = media().state(mediaId) ?: continue
             when (s.status) {
                 "transcribing", "uploading" -> continue
                 "ready" -> {
                     val words = s.transcript?.trim().orEmpty()
-                    if (words.isNotEmpty()) {
-                        val d = _draft.value.trimEnd()
-                        _draft.value = if (d.isEmpty()) words else "$d $words"
+                    val inComposer = _attachments.value.any { it.id == id }
+                    if (words.isNotEmpty() && inComposer) {
+                        _draft.value = VoiceWords.append(_draft.value, listOf(words))
                     }
-                    change(id) { it.copy(state = AttachState.READY) }
-                    log.i(TAG, "voice transcript: ${words.length} chars")
-                    return
+                    change(id) {
+                        it.copy(state = AttachState.READY, note = if (words.isEmpty()) "No words heard" else null)
+                    }
+                    log.i(TAG, "voice transcript: ${words.length} chars${if (inComposer) "" else " (message waiting)"}")
+                    return words
                 }
                 else -> {
                     // No words (the backend couldn't transcribe it): the
                     // recording can still go with the message.
-                    change(id) { it.copy(state = AttachState.READY) }
-                    log.i(TAG, "voice transcript: ${s.status}")
-                    return
+                    change(id) { it.copy(state = AttachState.READY, note = "Couldn't transcribe") }
+                    log.w(TAG, "voice transcript: ${s.status}${s.error?.let { " (${it.take(160)})" }.orEmpty()}")
+                    return ""
                 }
             }
         }
-        change(id) { it.copy(state = AttachState.READY) }
-        log.i(TAG, "voice transcript: still not ready, sending without it")
+        change(id) { it.copy(state = AttachState.READY, note = "Couldn't transcribe") }
+        log.w(TAG, "voice transcript: still not ready, sending without it")
+        return ""
     }
 
     private fun labelFor(kind: MediaKind, durationMs: Long): String {
