@@ -94,8 +94,14 @@ wire format is the hub's (`functions/src/feedback/` there).
   (MirrorMsg: its Go bridges log there).
 - Media leaves the phone only when the user attaches it. The chat's
   previews of attached pictures and videos (`media/Thumbnails`) are small
-  bitmaps in memory, gone with the chat. Voice needs
-  RECORD_AUDIO, asked for when the user taps Voice.
+  bitmaps in memory, gone with the chat. A picture shared from another app
+  (`FeedbackSession.attachShared`, the host's share-sheet entry) stays on
+  the phone until Send, as a clean copy with no hidden details
+  (`media/CleanPicture`: re-encoded, no EXIF or location), and is deleted
+  once uploaded or taken out. Voice needs RECORD_AUDIO, asked for when
+  the user taps Voice.
+- A picture or video never goes on its own: Send needs words with it,
+  typed or a voice message's (`ComposerRules`).
 
 ## Build and tests
 
@@ -104,7 +110,8 @@ GitHub Actions (`.github/workflows/build.yml`) is the build of record:
 `main` or a `claude/` branch, failures as a check-run annotation. You
 don't need the Android SDK in your session; if it isn't there, don't try
 to install it. The pure parts (`SessionChunks`, `ShapeFilter`,
-`Redactor`, `FeedbackEvent`, `MediaClient`) have unit tests; keep it that
+`Redactor`, `FeedbackEvent`, `MediaClient`, `ComposerRules`,
+`CleanPictureRules`) have unit tests; keep it that
 way for anything that can be pure.
 
 The apps' own builds compile the kit too: a kit change isn't done until

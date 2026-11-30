@@ -87,6 +87,8 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
     val draft by FeedbackSession.draft.collectAsState()
     val attachments by FeedbackSession.attachments.collectAsState()
     val recordingSince by FeedbackSession.recordingSince.collectAsState()
+    // Read by canSend below; collected so Send recomposes when it changes.
+    val sending by FeedbackSession.sending.collectAsState()
     val logsMode by FeedbackSession.logsMode.collectAsState()
     var showPreview by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
@@ -192,7 +194,10 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
             OutlinedTextField(
                 value = draft,
                 onValueChange = { FeedbackSession.setDraft(it) },
-                placeholder = { Text(text = "Describe the problem", color = c.helpFg, fontSize = 14.sp) },
+                // Asks for words while a picture or video waits without them.
+                placeholder = {
+                    Text(text = FeedbackSession.hint("Describe the problem"), color = c.helpFg, fontSize = 14.sp)
+                },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = recordingSince == null,
                 maxLines = 4,
@@ -270,7 +275,7 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
                     Spacer(modifier = Modifier.width(8.dp))
                     // canSend reads the same flows collected above, so it
                     // recomposes with them.
-                    AccentButton("Send", enabled = FeedbackSession.canSend(), colors = c) {
+                    AccentButton("Send", enabled = !sending && FeedbackSession.canSend(), colors = c) {
                         FeedbackSession.send(context)
                     }
                 }
@@ -378,14 +383,20 @@ private fun AccentButton(text: String, enabled: Boolean, colors: KitColors, onCl
     }
 }
 
-/** One attachment in the composer: what it is, how its upload is going, and Remove. */
+/**
+ * One attachment in the composer: what it is, how its upload is going, and
+ * ✕ to take it out. A picture shows big enough to check what's in it.
+ */
 @Composable
 private fun AttachmentRow(a: FeedbackSession.Attachment, c: KitColors) {
     val status = when (a.state) {
+        FeedbackSession.AttachState.PREPARING -> "Getting it ready…"
+        FeedbackSession.AttachState.WAITING -> "Goes with your message"
         FeedbackSession.AttachState.UPLOADING -> "Uploading ${(a.progress * 100).toInt()}%"
         FeedbackSession.AttachState.TRANSCRIBING -> "Transcribing…"
         FeedbackSession.AttachState.READY -> a.note ?: "Ready"
-        FeedbackSession.AttachState.FAILED -> a.error ?: "Failed"
+        FeedbackSession.AttachState.FAILED ->
+            (a.error ?: "Failed") + if (a.held) " Tap Send to try again." else ""
     }
     Row(
         modifier = Modifier
@@ -396,13 +407,22 @@ private fun AttachmentRow(a: FeedbackSession.Attachment, c: KitColors) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         a.thumb?.let { bmp ->
-            Thumb(bmp, Modifier.size(36.dp), corner = 4)
-            Spacer(modifier = Modifier.width(8.dp))
+            Thumb(bmp, Modifier.padding(vertical = 4.dp).size(56.dp), corner = 4)
+            Spacer(modifier = Modifier.width(10.dp))
         }
-        Text(text = a.label, color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(text = status, color = c.helpFg, fontSize = 11.sp, modifier = Modifier.weight(1f))
-        LinkText("Remove", c.helpFg) { FeedbackSession.removeAttachment(a.id) }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = a.label, color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text(text = status, color = c.helpFg, fontSize = 11.sp)
+        }
+        Text(
+            text = "✕",
+            color = c.helpFg,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .clickable { FeedbackSession.removeAttachment(a.id) }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
     }
 }
 
