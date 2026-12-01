@@ -29,7 +29,10 @@ Compose, minSdk 26: the lower of the two apps). Packages:
   `DiagnosticBundle` (host contributors plus redacted logs), `media/`
   (photo picker reading, voice recording, uploads). The host's "Share my
   …" rows (`FeedbackOptions.sharing`) sit at the top of the chat list,
-  under "Logs in bug reports", and scroll with the chat.
+  under "Logs in bug reports", and scroll with the chat. In the text box,
+  a hardware keyboard's Enter sends and Shift+Enter starts a new line; the
+  on-screen keyboard's Enter key still starts a new line
+  (`ComposerRules.enterKey`).
 - `sessions`: `SessionRecorder` (one per app: windows, idle-window
   dropping, upload queue, enabled and consent), `SessionChunks` (the pure
   half), the "Share my …" row and dialogs with host wording.

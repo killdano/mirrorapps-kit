@@ -2,6 +2,7 @@ package com.mirrorapps.kit.feedback
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.view.KeyCharacterMap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -50,11 +51,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,6 +76,17 @@ import com.mirrorapps.kit.feedback.media.MediaKind
 import com.mirrorapps.kit.ui.kitColors
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+
+/**
+ * A key from a real keyboard (Bluetooth or USB), not one the on-screen
+ * keyboard sent on its own behalf: those come from the virtual keyboard
+ * device, flagged soft.
+ */
+private fun fromKeyboard(event: KeyEvent): Boolean {
+    val e = event.nativeKeyEvent
+    return e.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD &&
+        (e.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD) == 0
+}
 
 /**
  * The Feedback chat. Hosts show it as a tab and, inside their own activity,
@@ -90,6 +111,12 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
     // Read by canSend below; collected so Send recomposes when it changes.
     val sending by FeedbackSession.sending.collectAsState()
     val logsMode by FeedbackSession.logsMode.collectAsState()
+    // The text box with its cursor, so Shift+Enter puts the new line where
+    // the cursor is. The words live in FeedbackSession.draft; when they
+    // change from outside (sent, a voice message's words added), the
+    // cursor goes to the end.
+    var boxState by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    fun boxFor(text: String) = if (boxState.text == text) boxState else TextFieldValue(text, TextRange(text.length))
     var showPreview by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -192,13 +219,55 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
             OutlinedTextField(
-                value = draft,
-                onValueChange = { FeedbackSession.setDraft(it) },
+                value = boxFor(draft),
+                onValueChange = {
+                    boxState = it
+                    FeedbackSession.setDraft(it.text)
+                },
                 // Asks for words while a picture or video waits without them.
                 placeholder = {
                     Text(text = FeedbackSession.hint("Describe the problem"), color = c.helpFg, fontSize = 14.sp)
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    // A keyboard's Enter sends and Shift+Enter is a new line
+                    // (ComposerRules.enterKey). Seen before the text box's
+                    // own handling, which would put a new line for both.
+                    .onPreviewKeyEvent { event ->
+                        if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                        if (recordingSince != null) return@onPreviewKeyEvent false
+                        when (ComposerRules.enterKey(fromKeyboard(event), event.isShiftPressed)) {
+                            EnterKey.TEXT_BOX -> {
+                                // Logged, so a report shows it if a keyboard app sends
+                                // a real keyboard's Enter on as its own.
+                                val e = event.nativeKeyEvent
+                                if (event.type == KeyEventType.KeyDown && e.repeatCount == 0) {
+                                    MirrorAppsKit.log.i(
+                                        "FeedbackPane",
+                                        "Enter from the on-screen keyboard (device ${e.deviceId}, " +
+                                            "flags 0x${e.flags.toString(16)}): new line",
+                                    )
+                                }
+                                false
+                            }
+                            EnterKey.SEND -> {
+                                // Once per press: not again while held, nor on release.
+                                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                                    FeedbackSession.sendFromKeyboard(context)
+                                }
+                                true
+                            }
+                            EnterKey.NEW_LINE -> {
+                                if (event.type == KeyEventType.KeyDown) {
+                                    val now = boxFor(FeedbackSession.draft.value)
+                                    val (text, cursor) = ComposerRules.newLine(now.text, now.selection.start, now.selection.end)
+                                    boxState = TextFieldValue(text, TextRange(cursor))
+                                    FeedbackSession.setDraft(text)
+                                }
+                                true
+                            }
+                        }
+                    },
                 enabled = recordingSince == null,
                 maxLines = 4,
                 shape = RoundedCornerShape(6.dp),
