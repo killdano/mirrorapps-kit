@@ -53,4 +53,34 @@ class ComposerRulesTest {
         assertEquals(default, ComposerRules.hint("", listOf(voice), default))
         assertEquals(default, ComposerRules.hint("", listOf(image, voice), default))
     }
+
+    @Test fun `a keyboard's Enter sends`() {
+        assertEquals(EnterKey.SEND, ComposerRules.enterKey(fromKeyboard = true, shift = false))
+    }
+
+    @Test fun `a keyboard's Shift+Enter is a new line`() {
+        assertEquals(EnterKey.NEW_LINE, ComposerRules.enterKey(fromKeyboard = true, shift = true))
+    }
+
+    @Test fun `the on-screen keyboard's Enter is left to the text box`() {
+        assertEquals(EnterKey.TEXT_BOX, ComposerRules.enterKey(fromKeyboard = false, shift = false))
+        assertEquals(EnterKey.TEXT_BOX, ComposerRules.enterKey(fromKeyboard = false, shift = true))
+    }
+
+    @Test fun `a new line goes where the cursor is`() {
+        assertEquals(Pair("the map\n froze", 8), ComposerRules.newLine("the map froze", 7, 7))
+        assertEquals(Pair("the map froze\n", 14), ComposerRules.newLine("the map froze", 13, 13))
+        assertEquals(Pair("\nthe map", 1), ComposerRules.newLine("the map", 0, 0))
+        assertEquals(Pair("\n", 1), ComposerRules.newLine("", 0, 0))
+    }
+
+    @Test fun `a new line replaces the selected words`() {
+        assertEquals(Pair("the \n froze", 5), ComposerRules.newLine("the map froze", 4, 7))
+        assertEquals(Pair("the \n froze", 5), ComposerRules.newLine("the map froze", 7, 4))
+    }
+
+    @Test fun `a cursor past the end stays in the text`() {
+        assertEquals(Pair("ab\n", 3), ComposerRules.newLine("ab", 5, 9))
+        assertEquals(Pair("\nab", 1), ComposerRules.newLine("ab", -1, -1))
+    }
 }

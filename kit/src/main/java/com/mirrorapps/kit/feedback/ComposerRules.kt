@@ -32,4 +32,36 @@ internal object ComposerRules {
             else -> "Add a few words about what's attached"
         }
     }
+
+    /**
+     * What Enter does in the text box. On a keyboard (Bluetooth or USB)
+     * it's a chat app's: Enter sends, Shift+Enter starts a new line. The
+     * on-screen keyboard's Enter key is left to the text box (a new line).
+     */
+    fun enterKey(fromKeyboard: Boolean, shift: Boolean): EnterKey = when {
+        !fromKeyboard -> EnterKey.TEXT_BOX
+        shift -> EnterKey.NEW_LINE
+        else -> EnterKey.SEND
+    }
+
+    /**
+     * [text] with a new line in place of the selection [start]..[end]
+     * (either order), and where the cursor goes: just after it.
+     */
+    fun newLine(text: String, start: Int, end: Int): Pair<String, Int> {
+        val from = minOf(start, end).coerceIn(0, text.length)
+        val to = maxOf(start, end).coerceIn(0, text.length)
+        return Pair(text.substring(0, from) + "\n" + text.substring(to), from + 1)
+    }
+}
+
+internal enum class EnterKey {
+    /** Send, as the Send button would. */
+    SEND,
+
+    /** A new line where the cursor is. */
+    NEW_LINE,
+
+    /** Not ours: the text box handles it as it always has. */
+    TEXT_BOX,
 }

@@ -275,6 +275,16 @@ object FeedbackSession {
         return ComposerRules.canSend(_draft.value, atts.filter { it.going }.map { it.kind })
     }
 
+    /**
+     * Enter on a keyboard: sends when the Send button would, and does
+     * nothing otherwise. Logged, so a report shows the key arrived.
+     */
+    fun sendFromKeyboard(context: Context) {
+        val ready = canSend()
+        log.i(TAG, "keyboard Enter: " + if (ready) "send" else "nothing to send yet")
+        if (ready) send(context)
+    }
+
     /** The text box's hint: asks for words while a picture or video waits without them. */
     fun hint(default: String): String = ComposerRules.hint(
         _draft.value,
