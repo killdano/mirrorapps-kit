@@ -27,7 +27,11 @@ Compose, minSdk 26: the lower of the two apps). Packages:
   works out which app a report is about), `FeedbackSession` (the chat,
   attachments, voice), `FeedbackTransport` (SSE to the hub),
   `DiagnosticBundle` (host contributors plus redacted logs), `media/`
-  (photo picker reading, voice recording, uploads). The host's "Share my
+  (photo picker reading, voice recording, uploads). Voice messages are
+  Ogg Opus (`audio/ogg`) from Android 10, which the backend's
+  speech-to-text reads; AAC in MP4 only as the fallback (it answered
+  "empty file" for those). `VoiceFile` logs what a finished recording
+  holds. The host's "Share my
   …" rows (`FeedbackOptions.sharing`) sit at the top of the chat list,
   under "Logs in bug reports", and scroll with the chat. In the text box,
   a hardware keyboard's Enter sends and Shift+Enter starts a new line; the
@@ -114,7 +118,7 @@ GitHub Actions (`.github/workflows/build.yml`) is the build of record:
 don't need the Android SDK in your session; if it isn't there, don't try
 to install it. The pure parts (`SessionChunks`, `ShapeFilter`,
 `Redactor`, `FeedbackEvent`, `MediaClient`, `ComposerRules`,
-`CleanPictureRules`) have unit tests; keep it that
+`CleanPictureRules`, `VoiceFile`) have unit tests; keep it that
 way for anything that can be pure.
 
 The apps' own builds compile the kit too: a kit change isn't done until
