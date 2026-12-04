@@ -36,7 +36,12 @@ Compose, minSdk 26: the lower of the two apps). Packages:
   under "Logs in bug reports", and scroll with the chat. In the text box,
   a hardware keyboard's Enter sends and Shift+Enter starts a new line; the
   on-screen keyboard's Enter key still starts a new line
-  (`ComposerRules.enterKey`).
+  (`ComposerRules.enterKey`). A message whose reply never came back (the
+  stream stopped before the hub's `done`, no connection, a 5xx: `lost` on
+  `FeedbackEvent.Error`, the kit's own flag, never on the wire) isn't
+  dropped: the kit sends it again by itself (`ResendRules`: at once on
+  screen, once while the app is away, then when it's back on screen), and
+  after that the message shows "No reply came back" with "Send again".
 - `sessions`: `SessionRecorder` (one per app: windows, idle-window
   dropping, upload queue, enabled and consent), `SessionChunks` (the pure
   half), the "Share my …" row and dialogs with host wording.
@@ -118,7 +123,7 @@ GitHub Actions (`.github/workflows/build.yml`) is the build of record:
 don't need the Android SDK in your session; if it isn't there, don't try
 to install it. The pure parts (`SessionChunks`, `ShapeFilter`,
 `Redactor`, `FeedbackEvent`, `MediaClient`, `ComposerRules`,
-`CleanPictureRules`, `VoiceFile`) have unit tests; keep it that
+`CleanPictureRules`, `VoiceFile`, `ResendRules`) have unit tests; keep it that
 way for anything that can be pure.
 
 The apps' own builds compile the kit too: a kit change isn't done until

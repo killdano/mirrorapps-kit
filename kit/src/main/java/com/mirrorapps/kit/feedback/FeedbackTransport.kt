@@ -31,7 +31,10 @@ data class FeedbackMessage(
 
 /** Where Feedback messages go: the hub, or a host's debug-only stand-in. */
 interface FeedbackTransport {
-    /** Sends [message] and streams the reply. Never throws; failures arrive as [FeedbackEvent.Error]. */
+    /**
+     * Sends [message] and streams the reply. Never throws; failures arrive as
+     * [FeedbackEvent.Error], with `lost` set when no answer came (see there).
+     */
     fun send(message: FeedbackMessage): Flow<FeedbackEvent>
 
     /**
@@ -97,16 +100,23 @@ class HttpFeedbackTransport(
         val request = request(url, body).newBuilder()
             .header("Accept", "text/event-stream")
             .build()
+        val path = request.url.encodedPath
+        // Whether the stream got as far as the hub's closing event. The hub
+        // always ends with `done`, so a stream that stops before it was cut
+        // off (the connection dropped, the phone held the app back in the
+        // background, a server limit) and its answer may never come.
+        var done = false
+        var events = 0
         try {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    MirrorAppsKit.log.w(TAG, "${request.url.encodedPath}: HTTP ${response.code}")
-                    emit(FeedbackEvent.Error("Feedback isn't reachable right now (${response.code})."))
+                    MirrorAppsKit.log.w(TAG, "$path: HTTP ${response.code}")
+                    emit(FeedbackEvent.Error("Feedback isn't reachable right now (${response.code}).", lost = lostCode(response.code)))
                     return@use
                 }
                 val source = response.body?.source()
                 if (source == null) {
-                    emit(FeedbackEvent.Error("Feedback sent an empty reply."))
+                    emit(FeedbackEvent.Error("Feedback sent an empty reply.", lost = true))
                     return@use
                 }
                 val parser = SseParser()
@@ -114,13 +124,21 @@ class HttpFeedbackTransport(
                     val line = source.readUtf8Line() ?: break
                     val sse = parser.feed(line) ?: continue
                     val event = FeedbackEvent.from(sse) ?: continue
+                    events++
                     emit(event)
-                    if (event is FeedbackEvent.Done) break
+                    if (event is FeedbackEvent.Done) {
+                        done = true
+                        break
+                    }
+                }
+                if (!done) {
+                    MirrorAppsKit.log.w(TAG, "$path: the reply stopped before it finished ($events events)")
+                    emit(FeedbackEvent.Error(CUT_OFF, lost = true))
                 }
             }
         } catch (e: IOException) {
-            MirrorAppsKit.log.w(TAG, "${request.url.encodedPath} failed", e)
-            emit(FeedbackEvent.Error("Couldn't reach Feedback. Check your connection and try again."))
+            MirrorAppsKit.log.w(TAG, "$path failed after $events events", e)
+            emit(FeedbackEvent.Error("Couldn't reach Feedback. Check your connection and try again.", lost = true))
         }
     }.flowOn(Dispatchers.IO)
 
@@ -140,8 +158,18 @@ class HttpFeedbackTransport(
         return out.toByteArray()
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "FeedbackHttp"
         val JSON = "application/json; charset=utf-8".toMediaType()
+
+        /** The reply stream stopped before the hub's `done`. */
+        const val CUT_OFF = "The reply was cut off before it finished."
+
+        /**
+         * An HTTP failure worth sending again: the server's trouble, a
+         * timeout or too many requests at once. Other codes would only
+         * fail the same way.
+         */
+        fun lostCode(code: Int): Boolean = code >= 500 || code == 408 || code == 429
     }
 }

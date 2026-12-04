@@ -1,8 +1,12 @@
 package com.mirrorapps.kit.feedback
 
+import android.app.Activity
+import android.app.ActivityManager
+import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import com.mirrorapps.kit.LogsMode
 import com.mirrorapps.kit.MirrorAppsKit
 import com.mirrorapps.kit.feedback.media.CleanPicture
@@ -14,6 +18,7 @@ import com.mirrorapps.kit.feedback.media.MediaSource
 import com.mirrorapps.kit.feedback.media.MediaUpload
 import com.mirrorapps.kit.feedback.media.Thumbnails
 import com.mirrorapps.kit.feedback.media.VoiceRecorder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +48,11 @@ import java.io.File
  *
  * A picture or video never goes on its own: Send needs words with it,
  * typed or a voice message's ([ComposerRules]).
+ *
+ * A message whose reply never came back (the user left the app and the
+ * phone cut it off, the connection dropped, server trouble) isn't dropped:
+ * the kit sends it again by itself, also when the app comes back on screen
+ * ([ResendRules]), and after that the message offers "Send again".
  */
 object FeedbackSession {
     private const val TAG = "FeedbackSession"
@@ -77,6 +87,8 @@ object FeedbackSession {
         val thumbs: List<Bitmap> = emptyList(),
         /** Sent before its voice message's words came back: they're still coming. */
         val transcribing: Boolean = false,
+        /** Its reply never came back (see [unanswered]). */
+        val noReply: Boolean = false,
     )
 
     enum class AttachState {
@@ -149,6 +161,14 @@ object FeedbackSession {
     val sending: StateFlow<Boolean> = _sending
 
     /**
+     * The chat item of the message whose reply never came back and that can
+     * be sent again ([sendAgain]), or null. Only the latest message can:
+     * sending a new one drops the offer.
+     */
+    private val _unanswered = MutableStateFlow<Int?>(null)
+    val unanswered: StateFlow<Int?> = _unanswered
+
+    /**
      * The host's "Logs in bug reports" setting, for the choice at the top of
      * the chat. Read on first use and again whenever the chat comes on
      * screen, because the host may change it elsewhere.
@@ -175,6 +195,34 @@ object FeedbackSession {
 
     private var sessionId: String? = null
     private var nextId = 0
+
+    /** One message as it goes to the hub, kept so it can go again. */
+    private class Outgoing(
+        val itemId: Int,
+        val app: String,
+        val text: String,
+        val media: List<String>,
+        /** The bundle of a chat's first message: it goes again while the hub hasn't named a session. */
+        val bundle: JSONObject?,
+    ) {
+        /** Times the kit has sent it again by itself ([ResendRules]). */
+        var resent = 0
+    }
+
+    /** What came of one request to the hub. */
+    private class Reply(
+        /** The agent asked for full logs, with this reason. */
+        val consent: String?,
+        /** Why no answer came back, or null when one did. */
+        val lost: String?,
+    )
+
+    /** The message behind [unanswered]. */
+    private var waitingToResend: Outgoing? = null
+
+    /** Send [waitingToResend] again when the app is back on screen. */
+    private var resendWhenBack = false
+    private var watching = false
     private var lastActivityMs = 0L
     private val uploads = HashMap<Int, Job>()
 
@@ -226,8 +274,12 @@ object FeedbackSession {
     // -------------------------------------------------------------------------
 
     /** Call when the chat comes on screen. */
-    fun onShown() {
+    fun onShown(context: Context? = null) {
         _logsMode.value = hostLogsMode()
+        if (resendWhenBack && context != null) {
+            backOnScreen(context, "chat shown")
+            return
+        }
         if (!_busy.value && _items.value.isNotEmpty() &&
             System.currentTimeMillis() - lastActivityMs > IDLE_RESET_MS
         ) {
@@ -239,6 +291,7 @@ object FeedbackSession {
     fun reset() {
         if (_busy.value) return
         sessionId = null
+        dropResend()
         _items.value = emptyList()
         _consentReason.value = null
         _lastBundle.value = null
@@ -311,6 +364,10 @@ object FeedbackSession {
         val sending = _attachments.value.filter { it.sendable }.take(MAX_MEDIA)
         val mediaIds = sending.mapNotNull { it.mediaId }
         val waiting = sending.mapNotNull { transcripts[it.id] }
+        watchApp(ctx)
+        // A new message: an older one without a reply keeps its note but
+        // can't be sent again after it.
+        dropResend()
         _draft.value = ""
         // Sent ones leave the composer; failed ones go too (nothing to retry).
         _attachments.value = _attachments.value.filter { a ->
@@ -331,23 +388,156 @@ object FeedbackSession {
         )
         val about = app.value
         scope.launch {
-            var full = text
-            if (waiting.isNotEmpty()) {
-                log.i(TAG, "send: waiting for ${waiting.size} voice transcript(s)")
-                val words = waiting.map { it.await() }
-                full = VoiceWords.append(text, words)
-                update(itemId) { it.copy(text = full, transcribing = false) }
-                val heard = words.count { it.isNotBlank() }
-                log.i(TAG, "send: $heard of ${waiting.size} transcript(s) back, ${full.length} chars")
-                if (heard < waiting.size) status(NO_WORDS)
-                lastActivityMs = System.currentTimeMillis()
+            val consent = try {
+                var full = text
+                if (waiting.isNotEmpty()) {
+                    log.i(TAG, "send: waiting for ${waiting.size} voice transcript(s)")
+                    val words = waiting.map { it.await() }
+                    full = VoiceWords.append(text, words)
+                    update(itemId) { it.copy(text = full, transcribing = false) }
+                    val heard = words.count { it.isNotBlank() }
+                    log.i(TAG, "send: $heard of ${waiting.size} transcript(s) back, ${full.length} chars")
+                    if (heard < waiting.size) status(NO_WORDS)
+                    lastActivityMs = System.currentTimeMillis()
+                }
+                val bundle = if (sessionId == null) {
+                    DiagnosticBundle.build(ctx, about, hostLogsMode()).also { _lastBundle.value = it }
+                } else null
+                log.i(TAG, "send: app=$about first=${bundle != null} media=${mediaIds.size} standIn=$usingStandIn")
+                deliver(Outgoing(itemId, about, full, mediaIds, bundle))
+            } finally {
+                _busy.value = false
             }
-            val bundle = if (sessionId == null) {
-                DiagnosticBundle.build(ctx, about, hostLogsMode()).also { _lastBundle.value = it }
-            } else null
-            log.i(TAG, "send: app=$about first=${bundle != null} media=${mediaIds.size} standIn=$usingStandIn")
-            collectReply(transport().send(FeedbackMessage(about, sessionId, full, bundle, mediaIds)), ctx)
+            askConsent(consent, ctx)
         }
+    }
+
+    /**
+     * Sends the message whose reply never came back ([unanswered]) again:
+     * the user tapped "Send again". It goes as it went before, with the same
+     * words and attachments.
+     */
+    fun sendAgain(context: Context) {
+        val out = waitingToResend ?: return
+        if (_busy.value || _sending.value) return
+        // The user asked: the kit may again send it by itself if this one is lost too.
+        out.resent = 0
+        log.i(TAG, "send again: tapped")
+        resend(context.applicationContext, out)
+    }
+
+    private fun resend(ctx: Context, out: Outgoing) {
+        dropResend()
+        update(out.itemId) { it.copy(noReply = false) }
+        _busy.value = true
+        lastActivityMs = System.currentTimeMillis()
+        scope.launch {
+            val consent = try {
+                deliver(out)
+            } finally {
+                _busy.value = false
+            }
+            askConsent(consent, ctx)
+        }
+    }
+
+    /**
+     * Sends [out] and shows the reply. A reply that never comes back is sent
+     * again as [ResendRules] says, or left for "Send again". Returns the
+     * reason the agent asked for full logs, if it did. Runs while [_busy].
+     */
+    private suspend fun deliver(out: Outgoing): String? {
+        while (true) {
+            // The hub may have named a session before the answer was lost:
+            // then it has the bundle already, and the message joins that chat.
+            val sid = sessionId
+            val message = FeedbackMessage(out.app, sid, out.text, if (sid == null) out.bundle else null, out.media)
+            val reply = collectReply(transport().send(message))
+            val why = reply.lost ?: return reply.consent
+            val onScreen = onScreen()
+            val next = ResendRules.next(out.resent, onScreen)
+            log.w(
+                TAG,
+                "reply lost: $why (app ${if (onScreen) "on screen" else "away"}, sent again ${out.resent}x so far) -> " +
+                    when (next) {
+                        ResendRules.Next.NOW -> "sending again in ${ResendRules.PAUSE_MS / 1000} s"
+                        ResendRules.Next.WHEN_BACK -> "sending again when the app is back on screen"
+                        ResendRules.Next.ASK -> "offering Send again"
+                    },
+            )
+            when (next) {
+                ResendRules.Next.NOW -> {
+                    out.resent++
+                    delay(ResendRules.PAUSE_MS)
+                    lastActivityMs = System.currentTimeMillis()
+                }
+                ResendRules.Next.WHEN_BACK -> {
+                    out.resent++
+                    offerResend(out, whenBack = true)
+                    return null
+                }
+                ResendRules.Next.ASK -> {
+                    offerResend(out, whenBack = false)
+                    status(why)
+                    return null
+                }
+            }
+        }
+    }
+
+    /** Marks [out] as without a reply, offering "Send again" (and, [whenBack], sending it then). */
+    private fun offerResend(out: Outgoing, whenBack: Boolean) {
+        update(out.itemId) { it.copy(noReply = true) }
+        waitingToResend = out
+        resendWhenBack = whenBack
+        _unanswered.value = out.itemId
+    }
+
+    private fun dropResend() {
+        waitingToResend = null
+        resendWhenBack = false
+        _unanswered.value = null
+    }
+
+    /** The app came back on screen: a message waiting for that goes again now. */
+    private fun backOnScreen(ctx: Context, how: String) {
+        if (!resendWhenBack) return
+        val out = waitingToResend ?: return
+        if (_busy.value || _sending.value) return
+        log.i(TAG, "send again: app back on screen ($how)")
+        resend(ctx.applicationContext, out)
+    }
+
+    /**
+     * Whether the app is in front of the user: not behind another app and
+     * not with the screen off. True when the phone won't say.
+     */
+    private fun onScreen(): Boolean = runCatching {
+        val info = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(info)
+        info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }.getOrDefault(true)
+
+    /**
+     * Notices the app coming back on screen (any of the host's screens, not
+     * only the chat), for [resendWhenBack]. Once per process, on the first
+     * message sent.
+     */
+    private fun watchApp(ctx: Context) {
+        if (watching) return
+        val app = ctx.applicationContext as? Application ?: return
+        watching = true
+        app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) = backOnScreen(activity, "app opened")
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) {
+                if (_busy.value) log.i(TAG, "left the app while a reply is on its way")
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
     }
 
     /**
@@ -372,42 +562,89 @@ object FeedbackSession {
         lastActivityMs = System.currentTimeMillis()
         val about = app.value
         scope.launch {
-            val bundle = if (granted) {
-                DiagnosticBundle.build(ctx, about, LogsMode.FULL).also { _lastBundle.value = it }
-            } else null
-            collectReply(transport().consent(about, sid, granted, bundle), ctx)
+            val reply = try {
+                val bundle = if (granted) {
+                    DiagnosticBundle.build(ctx, about, LogsMode.FULL).also { _lastBundle.value = it }
+                } else null
+                collectReply(transport().consent(about, sid, granted, bundle))
+            } finally {
+                _busy.value = false
+            }
+            reply.lost?.let { status(it) }
+            askConsent(reply.consent, ctx)
         }
     }
 
     private fun hostLogsMode(): LogsMode =
         runCatching { MirrorAppsKit.config.feedback.logsMode() }.getOrDefault(LogsMode.REDACTED)
 
-    private suspend fun collectReply(reply: Flow<FeedbackEvent>, ctx: Context) {
+    /**
+     * Shows one reply as it streams in. Says why no answer came back when
+     * the hub's answer was lost on the way ([FeedbackEvent.Error.lost]) and
+     * nothing of it had arrived; the caller decides what to do then.
+     */
+    private suspend fun collectReply(reply: Flow<FeedbackEvent>): Reply {
         val agentId = nextId++
         append(Item(agentId, Role.AGENT, ""))
+        val started = System.currentTimeMillis()
         var pendingConsent: String? = null
+        // Something of the agent's turn arrived: its words, its outcome, or
+        // the hub's own error (a daily cap, an expired chat).
+        var answered = false
+        var lost: String? = null
         try {
             reply.collect { event ->
                 lastActivityMs = System.currentTimeMillis()
                 when (event) {
                     is FeedbackEvent.Session -> sessionId = event.sessionId
-                    is FeedbackEvent.Delta -> update(agentId) { it.copy(text = it.text + event.text) }
-                    is FeedbackEvent.OfferPreview -> update(agentId) { it.copy(offersPreview = true) }
-                    is FeedbackEvent.ConsentRequest -> pendingConsent = event.reason
-                    is FeedbackEvent.Outcome -> when (event.kind) {
-                        "filed" -> status("Sent as a bug report")
-                        "resolved" -> status("Marked as solved")
-                        else -> Unit
+                    is FeedbackEvent.Delta -> {
+                        if (event.text.isNotEmpty()) answered = true
+                        update(agentId) { it.copy(text = it.text + event.text) }
                     }
-                    is FeedbackEvent.Error -> status(event.message)
+                    is FeedbackEvent.OfferPreview -> update(agentId) { it.copy(offersPreview = true) }
+                    is FeedbackEvent.ConsentRequest -> {
+                        answered = true
+                        pendingConsent = event.reason
+                    }
+                    is FeedbackEvent.Outcome -> {
+                        answered = true
+                        when (event.kind) {
+                            "filed" -> status("Sent as a bug report")
+                            "resolved" -> status("Marked as solved")
+                            else -> Unit
+                        }
+                    }
+                    is FeedbackEvent.Error -> if (event.lost) {
+                        lost = event.message
+                    } else {
+                        answered = true
+                        status(event.message)
+                    }
                     is FeedbackEvent.Done -> Unit
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.w(TAG, "reply failed", e)
+            lost = "Couldn't reach Feedback. Check your connection and try again."
         } finally {
             _items.value = _items.value.filterNot { it.id == agentId && it.text.isEmpty() && !it.offersPreview }
-            _busy.value = false
         }
-        val reason = pendingConsent ?: return
+        val secs = (System.currentTimeMillis() - started) / 1000
+        if (lost != null && answered) {
+            // The answer got here; only the end of the stream didn't.
+            log.w(TAG, "reply: ${secs}s, arrived but the stream stopped early")
+            lost = null
+        } else {
+            log.i(TAG, "reply: ${secs}s" + if (lost != null) ", none came back" else "")
+        }
+        return Reply(pendingConsent, lost)
+    }
+
+    /** The agent asked for full logs: ask the user, or answer yes at once when logs are already Full. */
+    private fun askConsent(reason: String?, ctx: Context) {
+        if (reason == null) return
         val sid = sessionId ?: return
         // Already on Full: the user said yes once, don't ask again.
         if (hostLogsMode() == LogsMode.FULL) {
