@@ -25,7 +25,13 @@ sealed class FeedbackEvent {
     data class ConsentRequest(val reason: String) : FeedbackEvent()
     data object OfferPreview : FeedbackEvent()
     data class Outcome(val kind: String, val issueUrl: String?) : FeedbackEvent()
-    data class Error(val message: String) : FeedbackEvent()
+    /**
+     * An error to show. [lost] is the kit's own (never on the wire): the
+     * hub's answer never arrived (no connection, server trouble, or the
+     * stream stopped before `done`), so the message is worth sending again.
+     * The hub's own `error` events (a daily cap, an expired chat) aren't.
+     */
+    data class Error(val message: String, val lost: Boolean = false) : FeedbackEvent()
     data object Done : FeedbackEvent()
 
     companion object {

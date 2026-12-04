@@ -111,6 +111,8 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
     // Read by canSend below; collected so Send recomposes when it changes.
     val sending by FeedbackSession.sending.collectAsState()
     val logsMode by FeedbackSession.logsMode.collectAsState()
+    // The message whose reply never came back, offering "Send again".
+    val unanswered by FeedbackSession.unanswered.collectAsState()
     // The text box with its cursor, so Shift+Enter puts the new line where
     // the cursor is. The words live in FeedbackSession.draft; when they
     // change from outside (sent, a voice message's words added), the
@@ -140,7 +142,7 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(Unit) { FeedbackSession.onShown() }
+    LaunchedEffect(Unit) { FeedbackSession.onShown(context) }
 
     // Follow the reply as it streams in.
     val lastLength = chat.lastOrNull()?.text?.length ?: 0
@@ -198,6 +200,9 @@ fun FeedbackPane(modifier: Modifier = Modifier) {
                     typing = busy && item.text.isEmpty(),
                     colors = c,
                     onView = { showPreview = true },
+                    onSendAgain = if (item.id == unanswered && !busy) {
+                        { FeedbackSession.sendAgain(context) }
+                    } else null,
                 )
             }
         }
@@ -534,12 +539,18 @@ private fun clock(ms: Long): String {
 }
 
 @Composable
-private fun ChatItem(item: FeedbackSession.Item, typing: Boolean, colors: KitColors, onView: () -> Unit) {
+private fun ChatItem(
+    item: FeedbackSession.Item,
+    typing: Boolean,
+    colors: KitColors,
+    onView: () -> Unit,
+    onSendAgain: (() -> Unit)? = null,
+) {
     val c = colors
     when (item.role) {
-        FeedbackSession.Role.USER -> Row(
+        FeedbackSession.Role.USER -> Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalAlignment = Alignment.End,
         ) {
             Column(
                 modifier = Modifier
@@ -567,6 +578,17 @@ private fun ChatItem(item: FeedbackSession.Item, typing: Boolean, colors: KitCol
                     // Sent before the voice message's words were back; the
                     // words take this line's place when they arrive.
                     Text(text = "Transcribing…", color = c.accentFg, fontSize = 11.sp)
+                }
+            }
+            if (item.noReply) {
+                // Its reply never came back. Only the latest such message
+                // can go again (FeedbackSession.unanswered).
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = "No reply came back", color = c.helpFg, fontSize = 11.sp)
+                    if (onSendAgain != null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        LinkText("Send again", c.accent, onSendAgain)
+                    }
                 }
             }
         }

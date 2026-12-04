@@ -6,9 +6,11 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -133,6 +135,57 @@ class FeedbackTransportTest {
         val events = transport().send(FeedbackMessage("mirrormap", null, "hi", null)).toList()
         assertEquals(1, events.size)
         assertTrue(events[0] is FeedbackEvent.Error)
+        // A 404 would fail the same way again: not worth sending again.
+        assertFalse((events[0] as FeedbackEvent.Error).lost)
+    }
+
+    @Test fun `server trouble is a lost reply`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(503))
+        val events = transport().send(FeedbackMessage("mirrormap", null, "hi", null)).toList()
+        assertEquals(listOf(true), events.map { (it as FeedbackEvent.Error).lost })
+        assertTrue(HttpFeedbackTransport.lostCode(500))
+        assertTrue(HttpFeedbackTransport.lostCode(429))
+        assertFalse(HttpFeedbackTransport.lostCode(400))
+    }
+
+    @Test fun `a stream that stops before done is a lost reply`() = runBlocking {
+        // The session came, then nothing: the answer never arrived.
+        server.enqueue(sse("session" to """{"sessionId":"s1"}"""))
+        val events = transport().send(FeedbackMessage("mirrormap", null, "hi", null)).toList()
+        assertEquals(
+            listOf(
+                FeedbackEvent.Session("s1"),
+                FeedbackEvent.Error(HttpFeedbackTransport.CUT_OFF, lost = true),
+            ),
+            events,
+        )
+    }
+
+    @Test fun `the hub's own error is not a lost reply`() = runBlocking {
+        server.enqueue(sse("error" to """{"message":"Please try again tomorrow."}""", "done" to "{}"))
+        val events = transport().send(FeedbackMessage("mirrormap", null, "hi", null)).toList()
+        assertEquals(
+            listOf(FeedbackEvent.Error("Please try again tomorrow."), FeedbackEvent.Done),
+            events,
+        )
+    }
+
+    @Test fun `a dropped connection is a lost reply`() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        val events = transport().send(FeedbackMessage("mirrormap", null, "hi", null)).toList()
+        assertEquals(1, events.size)
+        assertTrue((events[0] as FeedbackEvent.Error).lost)
+    }
+
+    @Test fun `a reply cut off mid-stream is a lost reply`() = runBlocking {
+        server.enqueue(
+            sse("session" to """{"sessionId":"s1"}""", "delta" to """{"text":"Hello"}""", "done" to "{}")
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY),
+        )
+        val events = transport().send(FeedbackMessage("mirrormap", null, "hi", null)).toList()
+        val last = events.last()
+        assertTrue(last is FeedbackEvent.Error && last.lost)
+        assertFalse(events.contains(FeedbackEvent.Done))
     }
 
     @Test fun `media ids go with the message, and text may be empty`() = runBlocking {
