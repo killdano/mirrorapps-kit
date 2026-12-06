@@ -339,11 +339,13 @@ class SessionRecorder(val spec: SessionSpec) {
      * Adds an event to the current window. [isNotif] puts it under the
      * notification cap; [worthy] marks the window worth uploading (for
      * MirrorMap, anything trip-like: a navigation notification, a share,
-     * a route push). Never throws.
+     * a route push). [carry]: a state change (an app opened, the power
+     * state) that moves on to the next window when its own is dropped as
+     * idle, so it reaches the reviewer with the next upload. Never throws.
      */
-    fun add(event: JSONObject, isNotif: Boolean = false, worthy: Boolean = true) {
+    fun add(event: JSONObject, isNotif: Boolean = false, worthy: Boolean = true, carry: Carry = Carry.NO) {
         if (!recording) return
-        synchronized(lock) { window.addEvent(event, isNotif, worthy) }
+        synchronized(lock) { window.addEvent(event, isNotif, worthy, carry) }
     }
 
     /**
@@ -400,6 +402,9 @@ class SessionRecorder(val spec: SessionSpec) {
             val pieces = SessionChunks.buildPieces(closed, header, seq, now, clientInfo())
             seq += pieces.size
             synchronized(lock) { pieces.forEach { queue.addLast(Queued(it, now)) } }
+        } else if (recording) {
+            // Dropped as idle: its carried state changes go on with the next window.
+            synchronized(lock) { closed.carryInto(window) }
         }
         synchronized(lock) { prune(now) }
         val c = code

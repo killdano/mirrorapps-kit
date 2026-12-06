@@ -331,11 +331,29 @@ object SessionChunks {
 }
 
 /**
+ * What happens to an event when its window is dropped as idle (see
+ * [SessionWindow.carryInto]).
+ */
+enum class Carry {
+    /** Dropped with its window (the default). */
+    NO,
+
+    /** Moved to the next window, with its own time, until one is uploaded. */
+    ALL,
+
+    /** Like [ALL], but only the newest carried event of its kind (`k`) moves on. */
+    LATEST,
+}
+
+/**
  * What happened in one upload window (~2 minutes). Not thread-safe:
  * [SessionRecorder] guards it with its lock.
  */
 class SessionWindow(val t0: Long) {
     val events = ArrayList<JSONObject>()
+
+    /** The events of [events] that move on if this window is dropped, with how. */
+    private val carried = ArrayList<Pair<JSONObject, Carry>>()
     val logs = ArrayList<SessionChunks.LogLine>()
     val fixes = ArrayList<SessionChunks.Fix>()
     private var notifCount = 0
@@ -355,8 +373,11 @@ class SessionWindow(val t0: Long) {
     /** Set once the host knows the session ended (`"arrived"`, `"companion_ended"`, ...). */
     var end: String? = null
 
-    /** Adds an event unless its cap is reached. Notifications have their own cap. */
-    fun addEvent(e: JSONObject, isNotif: Boolean, worthy: Boolean) {
+    /**
+     * Adds an event unless its cap is reached. Notifications have their own
+     * cap. [carry]: what happens to it if this window is dropped as idle.
+     */
+    fun addEvent(e: JSONObject, isNotif: Boolean, worthy: Boolean, carry: Carry = Carry.NO) {
         if (isNotif) {
             if (notifCount >= SessionChunks.MAX_NOTIF_EVENTS) {
                 droppedNotifs++
@@ -369,6 +390,24 @@ class SessionWindow(val t0: Long) {
         }
         events.add(e)
         if (worthy) this.worthy = true
+        if (carry != Carry.NO) carried.add(e to carry)
+    }
+
+    /**
+     * This window is being dropped as idle: its carried events go to the
+     * front of [next] with their own times (a state change, such as an app
+     * opening, still reaches the next window that is uploaded). [Carry.LATEST]
+     * keeps only the newest of each kind; at most [MAX_CARRIED] move on,
+     * the newest. They don't make [next] worthy.
+     */
+    fun carryInto(next: SessionWindow) {
+        if (carried.isEmpty()) return
+        val newestOfKind = HashMap<String, JSONObject>()
+        for ((e, c) in carried) if (c == Carry.LATEST) newestOfKind[e.optString("k")] = e
+        val keep = carried.filter { (e, c) -> c == Carry.ALL || newestOfKind[e.optString("k")] === e }
+            .takeLast(MAX_CARRIED)
+        next.events.addAll(0, keep.map { it.first })
+        next.carried.addAll(0, keep)
     }
 
     fun addLog(t: Long, line: String) {
@@ -415,5 +454,10 @@ class SessionWindow(val t0: Long) {
             .put("events", droppedEvents)
         if (droppedFixes > 0) j.put("fixes", droppedFixes)
         return j
+    }
+
+    companion object {
+        /** Most carried events one window passes on (the newest). */
+        const val MAX_CARRIED = 100
     }
 }

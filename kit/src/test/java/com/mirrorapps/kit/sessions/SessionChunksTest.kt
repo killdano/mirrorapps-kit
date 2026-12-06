@@ -71,6 +71,63 @@ class SessionChunksTest {
     }
 
     @Test
+    fun carriedEventsMoveToTheNextWindowWithTheirTimes() {
+        val idle = SessionWindow(0)
+        idle.addEvent(SessionChunks.event(10, "conn", mapOf("what" to "app_open")), isNotif = false, worthy = false, carry = Carry.ALL)
+        idle.addEvent(SessionChunks.event(20, "other", emptyMap()), isNotif = false, worthy = false)
+        assertFalse(idle.worthUploading(active = false))
+        val next = SessionWindow(120_000)
+        next.addEvent(notifEvent(120_005), isNotif = true, worthy = true)
+        idle.carryInto(next)
+        assertEquals(listOf("conn", "maps_notif"), next.events.map { it.getString("k") })
+        assertEquals(10L, next.events[0].getLong("t"))
+        assertTrue(next.worthUploading(active = false))
+    }
+
+    @Test
+    fun carriedEventsDontMakeAWindowWorthyAndKeepMovingOn() {
+        val a = SessionWindow(0)
+        a.addEvent(SessionChunks.event(10, "conn", mapOf("what" to "app_open")), isNotif = false, worthy = false, carry = Carry.ALL)
+        val b = SessionWindow(120_000)
+        a.carryInto(b)
+        assertFalse(b.worthUploading(active = false))
+        b.addEvent(SessionChunks.event(130_000, "conn", mapOf("what" to "app_closed")), isNotif = false, worthy = false, carry = Carry.ALL)
+        val c = SessionWindow(240_000)
+        b.carryInto(c)
+        assertEquals(listOf("app_open", "app_closed"), c.events.map { it.getString("what") })
+    }
+
+    @Test
+    fun carryLatestKeepsOnlyTheNewestOfItsKind() {
+        val a = SessionWindow(0)
+        a.addEvent(SessionChunks.event(10, "power", mapOf("why" to "first")), isNotif = false, worthy = false, carry = Carry.LATEST)
+        a.addEvent(SessionChunks.event(15, "conn", mapOf("what" to "app_open")), isNotif = false, worthy = false, carry = Carry.ALL)
+        a.addEvent(SessionChunks.event(20, "power", mapOf("why" to "second")), isNotif = false, worthy = false, carry = Carry.LATEST)
+        val b = SessionWindow(120_000)
+        a.carryInto(b)
+        assertEquals(listOf(15L, 20L), b.events.map { it.getLong("t") })
+        b.addEvent(SessionChunks.event(130_000, "power", mapOf("why" to "third")), isNotif = false, worthy = false, carry = Carry.LATEST)
+        val c = SessionWindow(240_000)
+        b.carryInto(c)
+        assertEquals(listOf("conn", "power"), c.events.map { it.getString("k") })
+        assertEquals("third", c.events[1].getString("why"))
+    }
+
+    @Test
+    fun uncarriedAndOverflowingEventsStayBehind() {
+        val a = SessionWindow(0)
+        repeat(SessionWindow.MAX_CARRIED + 5) {
+            a.addEvent(SessionChunks.event(it.toLong(), "conn", emptyMap()), isNotif = false, worthy = false, carry = Carry.ALL)
+        }
+        a.addEvent(SessionChunks.event(999, "other", emptyMap()), isNotif = false, worthy = false)
+        val b = SessionWindow(120_000)
+        a.carryInto(b)
+        assertEquals(SessionWindow.MAX_CARRIED, b.events.size)
+        assertEquals(5L, b.events.first().getLong("t"))
+        assertTrue(b.events.none { it.getString("k") == "other" })
+    }
+
+    @Test
     fun logLinesAreCapped() {
         val w = SessionWindow(0)
         repeat(SessionChunks.MAX_LOG_LINES + 25) { w.addLog(it.toLong(), "l$it") }
