@@ -125,6 +125,39 @@ class SessionChunksTest {
         assertEquals(SessionWindow.MAX_CARRIED, b.events.size)
         assertEquals(5L, b.events.first().getLong("t"))
         assertTrue(b.events.none { it.getString("k") == "other" })
+        assertEquals(5, b.droppedCarried)
+        assertEquals(5, b.droppedJson()!!.getInt("carried"))
+    }
+
+    @Test
+    fun droppedCarriedCountsAddUpOverIdleWindows() {
+        val a = SessionWindow(0)
+        repeat(SessionWindow.MAX_CARRIED + 3) {
+            a.addEvent(SessionChunks.event(it.toLong(), "incoming", emptyMap()), isNotif = false, worthy = false, carry = Carry.ALL)
+        }
+        val b = SessionWindow(120_000)
+        a.carryInto(b)
+        repeat(4) {
+            b.addEvent(SessionChunks.event(130_000L + it, "incoming", emptyMap()), isNotif = false, worthy = false, carry = Carry.ALL)
+        }
+        val c = SessionWindow(240_000)
+        b.carryInto(c)
+        assertEquals(SessionWindow.MAX_CARRIED, c.events.size)
+        assertEquals(3 + 4, c.droppedCarried)
+        assertEquals(130_003L, c.events.last().getLong("t"))
+        val d = SessionWindow(360_000)
+        c.carryInto(d)
+        assertEquals(7, d.droppedCarried)
+    }
+
+    @Test
+    fun nothingDroppedMeansNoCarriedCount() {
+        val a = SessionWindow(0)
+        a.addEvent(SessionChunks.event(10, "conn", emptyMap()), isNotif = false, worthy = false, carry = Carry.ALL)
+        val b = SessionWindow(120_000)
+        a.carryInto(b)
+        assertEquals(0, b.droppedCarried)
+        assertNull(b.droppedJson())
     }
 
     @Test
