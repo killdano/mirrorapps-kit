@@ -366,6 +366,14 @@ class SessionWindow(val t0: Long) {
     var droppedEvents = 0
         private set
 
+    /**
+     * Carried events that didn't fit under [MAX_CARRIED] on their way here,
+     * over every idle window in a row before this one (and this one's own,
+     * once it is dropped too).
+     */
+    var droppedCarried = 0
+        private set
+
     /** Something worth reviewing happened: the host decides what (see [SessionRecorder.add]). */
     var worthy = false
         private set
@@ -398,14 +406,18 @@ class SessionWindow(val t0: Long) {
      * front of [next] with their own times (a state change, such as an app
      * opening, still reaches the next window that is uploaded). [Carry.LATEST]
      * keeps only the newest of each kind; at most [MAX_CARRIED] move on,
-     * the newest. They don't make [next] worthy.
+     * the newest, and the rest are counted in [droppedCarried] (which moves
+     * on too, so the window that is uploaded says how many never arrived).
+     * They don't make [next] worthy.
      */
     fun carryInto(next: SessionWindow) {
+        next.droppedCarried += droppedCarried
         if (carried.isEmpty()) return
         val newestOfKind = HashMap<String, JSONObject>()
         for ((e, c) in carried) if (c == Carry.LATEST) newestOfKind[e.optString("k")] = e
-        val keep = carried.filter { (e, c) -> c == Carry.ALL || newestOfKind[e.optString("k")] === e }
-            .takeLast(MAX_CARRIED)
+        val moving = carried.filter { (e, c) -> c == Carry.ALL || newestOfKind[e.optString("k")] === e }
+        val keep = moving.takeLast(MAX_CARRIED)
+        next.droppedCarried += moving.size - keep.size
         next.events.addAll(0, keep.map { it.first })
         next.carried.addAll(0, keep)
     }
@@ -447,17 +459,22 @@ class SessionWindow(val t0: Long) {
 
     /** What the caps threw away, or null when nothing was. */
     fun droppedJson(): JSONObject? {
-        if (droppedLogs == 0 && droppedNotifs == 0 && droppedEvents == 0 && droppedFixes == 0) return null
+        if (droppedLogs == 0 && droppedNotifs == 0 && droppedEvents == 0 && droppedFixes == 0 &&
+            droppedCarried == 0
+        ) {
+            return null
+        }
         val j = JSONObject()
             .put("logs", droppedLogs)
             .put("notifs", droppedNotifs)
             .put("events", droppedEvents)
         if (droppedFixes > 0) j.put("fixes", droppedFixes)
+        if (droppedCarried > 0) j.put("carried", droppedCarried)
         return j
     }
 
     companion object {
         /** Most carried events one window passes on (the newest). */
-        const val MAX_CARRIED = 100
+        const val MAX_CARRIED = 200
     }
 }
