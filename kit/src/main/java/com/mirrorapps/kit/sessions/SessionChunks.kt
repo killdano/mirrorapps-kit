@@ -343,6 +343,13 @@ enum class Carry {
 
     /** Like [ALL], but only the newest carried event of its kind (`k`) moves on. */
     LATEST,
+
+    /**
+     * Like [ALL], but under an allowance of its own ([SessionWindow.MAX_CARRIED_BULK]):
+     * for events that can come by the hundred (a busy muted chat's messages),
+     * so they never push [ALL] and [LATEST] ones (state changes) out.
+     */
+    BULK,
 }
 
 /**
@@ -367,11 +374,15 @@ class SessionWindow(val t0: Long) {
         private set
 
     /**
-     * Carried events that didn't fit under [MAX_CARRIED] on their way here,
-     * over every idle window in a row before this one (and this one's own,
-     * once it is dropped too).
+     * Carried events that didn't fit under [MAX_CARRIED] or
+     * [MAX_CARRIED_BULK] on their way here, over every idle window in a row
+     * before this one (and this one's own, once it is dropped too).
      */
     var droppedCarried = 0
+        private set
+
+    /** How many of [droppedCarried] were [Carry.BULK] events. */
+    var droppedCarriedBulk = 0
         private set
 
     /** Something worth reviewing happened: the host decides what (see [SessionRecorder.add]). */
@@ -405,19 +416,44 @@ class SessionWindow(val t0: Long) {
      * This window is being dropped as idle: its carried events go to the
      * front of [next] with their own times (a state change, such as an app
      * opening, still reaches the next window that is uploaded). [Carry.LATEST]
-     * keeps only the newest of each kind; at most [MAX_CARRIED] move on,
-     * the newest, and the rest are counted in [droppedCarried] (which moves
-     * on too, so the window that is uploaded says how many never arrived).
+     * keeps only the newest of each kind. At most [MAX_CARRIED] [Carry.ALL]
+     * and [Carry.LATEST] events move on, the newest, and separately at most
+     * [MAX_CARRIED_BULK] [Carry.BULK] ones, so a flood of bulk events never
+     * pushes a state change out. The rest are counted in [droppedCarried]
+     * (and the bulk ones also in [droppedCarriedBulk]); the counts move on
+     * too, so the window that is uploaded says how many never arrived.
      * They don't make [next] worthy.
      */
     fun carryInto(next: SessionWindow) {
         next.droppedCarried += droppedCarried
+        next.droppedCarriedBulk += droppedCarriedBulk
         if (carried.isEmpty()) return
         val newestOfKind = HashMap<String, JSONObject>()
         for ((e, c) in carried) if (c == Carry.LATEST) newestOfKind[e.optString("k")] = e
-        val moving = carried.filter { (e, c) -> c == Carry.ALL || newestOfKind[e.optString("k")] === e }
-        val keep = moving.takeLast(MAX_CARRIED)
-        next.droppedCarried += moving.size - keep.size
+        val moving = carried.filter { (e, c) ->
+            c == Carry.ALL || c == Carry.BULK || newestOfKind[e.optString("k")] === e
+        }
+        val bulk = moving.count { it.second == Carry.BULK }
+        val cutBulk = (bulk - MAX_CARRIED_BULK).coerceAtLeast(0)
+        val cutState = (moving.size - bulk - MAX_CARRIED).coerceAtLeast(0)
+        // Cut the oldest of each allowance, keeping the time order.
+        var skipBulk = cutBulk
+        var skipState = cutState
+        val keep = moving.filter { (_, c) ->
+            when {
+                c == Carry.BULK && skipBulk > 0 -> {
+                    skipBulk--
+                    false
+                }
+                c != Carry.BULK && skipState > 0 -> {
+                    skipState--
+                    false
+                }
+                else -> true
+            }
+        }
+        next.droppedCarried += cutBulk + cutState
+        next.droppedCarriedBulk += cutBulk
         next.events.addAll(0, keep.map { it.first })
         next.carried.addAll(0, keep)
     }
@@ -470,11 +506,15 @@ class SessionWindow(val t0: Long) {
             .put("events", droppedEvents)
         if (droppedFixes > 0) j.put("fixes", droppedFixes)
         if (droppedCarried > 0) j.put("carried", droppedCarried)
+        if (droppedCarriedBulk > 0) j.put("carriedBulk", droppedCarriedBulk)
         return j
     }
 
     companion object {
-        /** Most carried events one window passes on (the newest). */
+        /** Most [Carry.ALL] and [Carry.LATEST] events one window passes on (the newest). */
         const val MAX_CARRIED = 200
+
+        /** Most [Carry.BULK] events one window passes on (the newest), on top of [MAX_CARRIED]. */
+        const val MAX_CARRIED_BULK = 200
     }
 }

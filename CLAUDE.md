@@ -40,7 +40,9 @@ Compose, minSdk 26: the lower of the two apps). Packages:
 - `sessions`: `SessionRecorder` (one per app: windows, idle-window
   dropping, upload queue, enabled and consent; an event added with
   `carry` moves on to the next window when its own is dropped as idle,
-  so state changes such as an app opening aren't lost), `SessionChunks` (the pure
+  so state changes such as an app opening aren't lost; `Carry.BULK` events,
+  such as a muted chat's messages, have an allowance of their own so they
+  never push a state change out), `SessionChunks` (the pure
   half), the "Share my …" row and dialogs with host wording.
 - `privacy`: `PiiTags` (the log tagging format), `Redactor` (bug-report
   redaction), `ShapeFilter` (MirrorMsg's content shapes).
