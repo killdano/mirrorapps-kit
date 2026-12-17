@@ -151,6 +151,79 @@ class SessionChunksTest {
     }
 
     @Test
+    fun bulkEventsNeverPushAStateChangeOut() {
+        // Idle windows in a row: the first holds the watchapp closing, then
+        // every window holds 150 silenced messages (an incoming and a route
+        // each), far over the allowance.
+        var w = SessionWindow(0)
+        w.addEvent(SessionChunks.event(5, "conn", mapOf("what" to "app_closed")), isNotif = false, worthy = false, carry = Carry.ALL)
+        w.addEvent(SessionChunks.event(6, "power", mapOf("why" to "doze")), isNotif = false, worthy = false, carry = Carry.LATEST)
+        var t = 10L
+        repeat(6) { i ->
+            repeat(150) {
+                w.addEvent(SessionChunks.event(t++, "incoming", mapOf("silent" to true)), isNotif = false, worthy = false, carry = Carry.BULK)
+                w.addEvent(SessionChunks.event(t++, "route", mapOf("via" to "silenced")), isNotif = false, worthy = false, carry = Carry.BULK)
+            }
+            val next = SessionWindow(120_000L * (i + 1))
+            w.carryInto(next)
+            w = next
+        }
+        // The window that is uploaded.
+        w.addEvent(notifEvent(t++), isNotif = true, worthy = true)
+        assertTrue(w.worthUploading(active = false))
+        val kinds = w.events.map { it.getString("k") }
+        assertEquals(listOf("conn", "power"), kinds.take(2))
+        assertEquals("app_closed", w.events[0].getString("what"))
+        assertEquals(SessionWindow.MAX_CARRIED_BULK, kinds.count { it == "incoming" || it == "route" })
+        // The newest bulk events are the ones kept, in time order.
+        val times = w.events.map { it.getLong("t") }
+        assertEquals(times.sorted(), times)
+        assertEquals(t - 2, w.events[w.events.size - 2].getLong("t"))
+        val cut = 6 * 300 - SessionWindow.MAX_CARRIED_BULK
+        assertEquals(cut, w.droppedCarried)
+        assertEquals(cut, w.droppedCarriedBulk)
+        val d = w.droppedJson()!!
+        assertEquals(cut, d.getInt("carried"))
+        assertEquals(cut, d.getInt("carriedBulk"))
+    }
+
+    @Test
+    fun stateAndBulkAllowancesAreCutSeparately() {
+        val a = SessionWindow(0)
+        repeat(SessionWindow.MAX_CARRIED + 2) {
+            a.addEvent(SessionChunks.event(it.toLong() * 2, "conn", emptyMap()), isNotif = false, worthy = false, carry = Carry.ALL)
+        }
+        repeat(SessionWindow.MAX_CARRIED_BULK + 3) {
+            a.addEvent(SessionChunks.event(it.toLong() * 2 + 1, "incoming", emptyMap()), isNotif = false, worthy = false, carry = Carry.BULK)
+        }
+        val b = SessionWindow(120_000)
+        a.carryInto(b)
+        assertEquals(SessionWindow.MAX_CARRIED, b.events.count { it.getString("k") == "conn" })
+        assertEquals(SessionWindow.MAX_CARRIED_BULK, b.events.count { it.getString("k") == "incoming" })
+        assertEquals(4L, b.events.first { it.getString("k") == "conn" }.getLong("t"))
+        assertEquals(7L, b.events.first { it.getString("k") == "incoming" }.getLong("t"))
+        assertEquals(5, b.droppedCarried)
+        assertEquals(3, b.droppedCarriedBulk)
+        val c = SessionWindow(240_000)
+        b.carryInto(c)
+        assertEquals(5, c.droppedCarried)
+        assertEquals(3, c.droppedCarriedBulk)
+    }
+
+    @Test
+    fun noBulkCutMeansNoBulkCount() {
+        val a = SessionWindow(0)
+        repeat(SessionWindow.MAX_CARRIED + 1) {
+            a.addEvent(SessionChunks.event(it.toLong(), "conn", emptyMap()), isNotif = false, worthy = false, carry = Carry.ALL)
+        }
+        val b = SessionWindow(120_000)
+        a.carryInto(b)
+        val d = b.droppedJson()!!
+        assertEquals(1, d.getInt("carried"))
+        assertFalse(d.has("carriedBulk"))
+    }
+
+    @Test
     fun nothingDroppedMeansNoCarriedCount() {
         val a = SessionWindow(0)
         a.addEvent(SessionChunks.event(10, "conn", emptyMap()), isNotif = false, worthy = false, carry = Carry.ALL)
