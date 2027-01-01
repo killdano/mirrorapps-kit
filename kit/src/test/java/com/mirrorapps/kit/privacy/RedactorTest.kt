@@ -153,6 +153,25 @@ class RedactorTest {
         )
     }
 
+    @Test fun `a watch's identifier is removed in every mode`() {
+        for (r in listOf(full(), redacted())) {
+            assertEquals(
+                "V/PebbleListener: inbound cmd=3 from watch=[WATCH]",
+                r.redact("V/PebbleListener: inbound cmd=3 from watch=WatchIdentifier(value=FAKE00WATCH1)"),
+            )
+            assertEquals(
+                "sendRoute result: {[WATCH]=Success, [WATCH]=FailedTimeout}",
+                r.redact(
+                    "sendRoute result: {WatchIdentifier(value=FAKE00WATCH1)=Success, " +
+                        "WatchIdentifier(value=FAKE00WATCH2)=FailedTimeout}"
+                ),
+            )
+            // An identifier that is an address, and a line cut short.
+            assertEquals("on [WATCH].", r.redact("on WatchIdentifier(value=AA:BB:CC:11:22:33)."))
+            assertEquals("on [WATCH]\nnext line", r.redact("on WatchIdentifier(value=FAKE00WA\nnext line"))
+        }
+    }
+
     @Test fun `secret inside a tagged value is still removed in full mode`() {
         val out = full("fake-secret-1234").redact("text=\"${Pii.addr("fake-secret-1234")}\"")
         assertEquals("text=\"[DEV_CODE]\"", out)

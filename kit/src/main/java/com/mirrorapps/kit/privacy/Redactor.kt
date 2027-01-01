@@ -9,7 +9,8 @@ package com.mirrorapps.kit.privacy
  * - **Always**, in every mode: access codes (`mm_live_` + last 4 survives so
  *   the agent can tell a code exists), the exact strings in [secrets] (the
  *   dev and reviewer codes), purchase and bearer tokens, emails, Bluetooth
- *   addresses.
+ *   addresses, and the watch's own identifier (PebbleKit's
+ *   `WatchIdentifier(value=…)`, a permanent number for one person's watch).
  * - **Location**, only in [Mode.REDACTED]: values tagged with [PiiTags], plus
  *   anything that looks like a coordinate pair, a Maps link or a map tile
  *   path. Each becomes a numbered placeholder such as `[LOCATION 3]`; the
@@ -60,6 +61,7 @@ class Redactor(
         s = BEARER.replace(s, "Bearer [TOKEN]")
         s = EMAIL.replace(s, "[EMAIL]")
         s = BT_ADDRESS.replace(s, "[BT_ADDR]")
+        s = WATCH_ID.replace(s, "[WATCH]")
 
         s = TAGGED.replace(s) { m ->
             val value = m.groupValues[2]
@@ -146,6 +148,13 @@ class Redactor(
         private val BEARER = Regex("""Bearer\s+\S+""")
         private val EMAIL = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
         private val BT_ADDRESS = Regex("""\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b""")
+
+        /**
+         * PebbleKit's `WatchIdentifier` as it prints itself, alone or as a
+         * key in a map of send results. One whose closer is missing (logcat
+         * cuts very long lines) goes up to the end of its line.
+         */
+        private val WATCH_ID = Regex("""WatchIdentifier\(value=[^)\n]*\)?""")
 
         private val MAPS_URL = Regex(
             """https?://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.google\.[a-z.]+|""" +
