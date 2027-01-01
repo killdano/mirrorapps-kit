@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.util.Size
@@ -36,6 +38,21 @@ internal object Thumbnails {
 
     /** A preview of a picture in the app's own storage (one shared from another app). */
     fun loadFile(file: File): Bitmap? = runCatching { decodeImage { FileInputStream(file) } }.getOrNull()
+
+    /** A preview of a video in the app's own storage (one the host made). */
+    fun loadVideo(file: File): Bitmap? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ThumbnailUtils.createVideoThumbnail(file, Size(MAX_PX, MAX_PX), null)
+        } else {
+            val reader = MediaMetadataRetriever()
+            try {
+                reader.setDataSource(file.path)
+                reader.frameAtTime
+            } finally {
+                reader.release()
+            }
+        }
+    }.getOrNull()
 
     /** Fallback for pictures: a sampled decode, turned the way the camera held it. */
     private fun decodeImage(open: () -> InputStream?): Bitmap? {

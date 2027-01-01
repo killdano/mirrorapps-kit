@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 /**
  * The one Feedback conversation, shared by every screen that shows the tab
@@ -44,7 +45,8 @@ import java.io.File
  * when the process dies. Media leaves the phone only when the user attaches
  * it, and goes to the backend the moment it's attached (so a voice message's
  * transcript can come back before sending). A picture shared from another
- * app ([attachShared]) is the exception: it stays on the phone until Send.
+ * app ([attachShared]) and a video the host made ([attachVideo]) are the
+ * exceptions: they stay on the phone until Send.
  *
  * A picture or video never goes on its own: Send needs words with it,
  * typed or a voice message's ([ComposerRules]).
@@ -92,10 +94,13 @@ object FeedbackSession {
     )
 
     enum class AttachState {
-        /** A shared picture being copied cleanly (see [attachShared]). */
+        /**
+         * A shared picture being copied cleanly, or the host's video being
+         * taken over (see [attachShared], [attachVideo]).
+         */
         PREPARING,
 
-        /** A shared picture on the phone, waiting for Send to upload it. */
+        /** A shared picture or the host's video on the phone, waiting for Send to upload it. */
         WAITING,
         UPLOADING,
         TRANSCRIBING,
@@ -117,8 +122,9 @@ object FeedbackSession {
         /** Shown instead of "Ready": a voice message that came back without words. */
         val note: String? = null,
         /**
-         * A shared picture kept on the phone: it uploads when the user taps
-         * Send (again, after a failed upload), and goes with that message.
+         * A shared picture, or the host's video, kept on the phone: it
+         * uploads when the user taps Send (again, after a failed upload),
+         * and goes with that message.
          */
         val held: Boolean = false,
     ) {
@@ -156,7 +162,7 @@ object FeedbackSession {
     private val _recordingSince = MutableStateFlow<Long?>(null)
     val recordingSince: StateFlow<Long?> = _recordingSince
 
-    /** Send was tapped and held pictures are uploading before the message goes. */
+    /** Send was tapped and held pictures and videos are uploading before the message goes. */
     private val _sending = MutableStateFlow(false)
     val sending: StateFlow<Boolean> = _sending
 
@@ -226,7 +232,7 @@ object FeedbackSession {
     private var lastActivityMs = 0L
     private val uploads = HashMap<Int, Job>()
 
-    /** Held pictures' clean copies, by attachment id (see [attachShared]). */
+    /** Held pictures' clean copies and held videos, by attachment id (see [attachShared], [attachVideo]). */
     private class Held(val file: File, val source: MediaSource)
     private val held = HashMap<Int, Held>()
     private var heldSwept = false
@@ -349,8 +355,8 @@ object FeedbackSession {
      * Sends the text box and the uploaded attachments. A voice message still
      * being transcribed holds the message (shown at once, marked
      * "Transcribing…") until its words are back, so they go as its text.
-     * Held pictures upload first, the words staying in the box meanwhile;
-     * if one doesn't make it, nothing is sent and it says why.
+     * Held pictures and videos upload first, the words staying in the box
+     * meanwhile; if one doesn't make it, nothing is sent and it says why.
      */
     fun send(context: Context) {
         if (!canSend()) return
@@ -716,7 +722,7 @@ object FeedbackSession {
         _recordingSince.value = null
     }
 
-    /** Takes an attachment out of the composer, stopping its upload. A held picture never leaves the phone. */
+    /** Takes an attachment out of the composer, stopping its upload. A held picture or video never leaves the phone. */
     fun removeAttachment(id: Int) {
         uploads.remove(id)?.cancel()
         held.remove(id)?.file?.delete()
@@ -746,7 +752,7 @@ object FeedbackSession {
                 if (thumb != null) change(id) { it.copy(thumb = thumb) }
                 val clean = withContext(Dispatchers.Default) { CleanPicture.write(file, copy) }
                 if (clean == null) {
-                    change(id) { it.copy(state = AttachState.FAILED, held = false, error = "Couldn't read that picture.") }
+                    change(id) { it.copy(state = AttachState.FAILED, held = false, error = unreadable(MediaKind.IMAGE)) }
                     return@launch
                 }
                 val source = MediaReader.fromFile(
@@ -770,9 +776,49 @@ object FeedbackSession {
     }
 
     /**
-     * Where held pictures' clean copies live. Emptied on first use in each
-     * process: the chat is memory only, so any copy already there is one a
-     * dead process left behind.
+     * A video the host made itself, an MP4 in its own storage. It joins the
+     * draft the way a picture from [attachShared] does: it stays on the
+     * phone until the user taps Send, and goes only with their words. The
+     * kit takes [file] over and deletes it once it's uploaded or taken out.
+     * [recordedAt] is when the recording started (phone clock, ms). False
+     * when the composer is full (the host keeps [file] then).
+     */
+    fun attachVideo(context: Context, file: File, recordedAt: Long, durationMs: Long): Boolean {
+        if (_attachments.value.size >= MAX_MEDIA) return false
+        val dir = heldDir(context.applicationContext)
+        val id = nextId++
+        add(Attachment(id, MediaKind.VIDEO, labelFor(MediaKind.VIDEO, durationMs), AttachState.PREPARING, held = true))
+        lastActivityMs = System.currentTimeMillis()
+        uploads[id] = scope.launch {
+            val own = File(dir, "held-$id-${System.currentTimeMillis()}.mp4")
+            try {
+                val thumb = withContext(Dispatchers.IO) {
+                    if (!file.renameTo(own)) file.copyTo(own, overwrite = true)
+                    Thumbnails.loadVideo(own)
+                }
+                held[id] = Held(own, MediaReader.fromFile(own, MediaKind.VIDEO, "video/mp4", recordedAt, durationMs))
+                change(id) { it.copy(state = AttachState.WAITING, thumb = thumb) }
+                log.i(TAG, "host's video: ${own.length()}B, ${durationMs}ms, in the draft, on the phone until Send")
+            } catch (e: IOException) {
+                log.w(TAG, "host's video: couldn't take it over (${e.javaClass.simpleName})")
+                change(id) { it.copy(state = AttachState.FAILED, held = false, error = unreadable(MediaKind.VIDEO)) }
+            } finally {
+                file.delete()
+                if (id !in held) own.delete()
+                // Send waits while it's preparing, so no upload has taken this slot.
+                uploads.remove(id)
+            }
+        }
+        return true
+    }
+
+    private fun unreadable(kind: MediaKind) =
+        if (kind == MediaKind.VIDEO) "Couldn't read that video." else "Couldn't read that picture."
+
+    /**
+     * Where held pictures' clean copies and held videos live. Emptied on
+     * first use in each process: the chat is memory only, so anything
+     * already there is what a dead process left behind.
      */
     private fun heldDir(ctx: Context): File {
         val dir = File(ctx.cacheDir, "kit_media/held").apply { mkdirs() }
@@ -784,22 +830,22 @@ object FeedbackSession {
     }
 
     /**
-     * Send with held pictures: uploads them (their rows show the progress,
-     * the words stay in the box), then sends as usual. When one fails or is
-     * taken out meanwhile, nothing is sent: the failed one says why and goes
-     * again on the next Send.
+     * Send with held pictures or videos: uploads them (their rows show the
+     * progress, the words stay in the box), then sends as usual. When one
+     * fails or is taken out meanwhile, nothing is sent: the failed one says
+     * why and goes again on the next Send.
      */
     private fun uploadHeldThenSend(ctx: Context, ids: List<Int>) {
         _sending.value = true
         lastActivityMs = System.currentTimeMillis()
-        log.i(TAG, "send: uploading ${ids.size} shared picture(s) first")
+        log.i(TAG, "send: uploading ${ids.size} held attachment(s) first")
         scope.launch {
             try {
                 val jobs = ids.mapNotNull { id ->
                     val h = held[id]
                     if (h == null) {
                         // Its copy is gone: say so rather than hold every Send.
-                        change(id) { it.copy(state = AttachState.FAILED, held = false, error = "Couldn't read that picture.") }
+                        change(id) { it.copy(state = AttachState.FAILED, held = false, error = unreadable(it.kind)) }
                         return@mapNotNull null
                     }
                     change(id) { it.copy(state = AttachState.UPLOADING, progress = 0f, error = null) }
@@ -813,7 +859,7 @@ object FeedbackSession {
             if (ok) {
                 send(ctx)
             } else {
-                log.w(TAG, "send: a shared picture didn't upload; the message waits in the box")
+                log.w(TAG, "send: a held attachment didn't upload; the message waits in the box")
             }
         }
     }
@@ -823,11 +869,11 @@ object FeedbackSession {
             scope.launch { change(id) { it.copy(progress = p) } }
         }
         when (result) {
-            // A held picture stays held: the next Send tries it again.
+            // A held one stays held: the next Send tries it again.
             is MediaUpload.Failed -> change(id) { it.copy(state = AttachState.FAILED, error = result.message) }
             is MediaUpload.Done -> {
                 val transcribing = result.status == "transcribing"
-                // A held picture is uploaded now: its copy is no longer needed.
+                // A held one is uploaded now: its copy is no longer needed.
                 held.remove(id)?.file?.delete()
                 change(id) {
                     it.copy(
