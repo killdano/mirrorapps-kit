@@ -110,8 +110,9 @@ wire format is the hub's (`functions/src/feedback/` there).
   (`FeedbackSession.attachShared`, the host's share-sheet entry) stays on
   the phone until Send, as a clean copy with no hidden details
   (`media/CleanPicture`: re-encoded, no EXIF or location), and is deleted
-  once uploaded or taken out. Voice needs RECORD_AUDIO, asked for when
-  the user taps Voice.
+  once uploaded or taken out. A video the host made itself
+  (`FeedbackSession.attachVideo`) waits on the phone the same way. Voice
+  needs RECORD_AUDIO, asked for when the user taps Voice.
 - A picture or video never goes on its own: Send needs words with it,
   typed or a voice message's (`ComposerRules`).
 
