@@ -93,7 +93,8 @@ wire format is the hub's (`functions/src/feedback/` there).
 ## Privacy rules the code keeps
 
 - Bug-report logs go through `Redactor` per the host's "Logs in bug
-  reports" setting; codes, tokens and emails go in every mode. The chat
+  reports" setting; codes, tokens, emails, Bluetooth addresses and the
+  watch's identifier go in every mode. The chat
   shows that setting (Full / Redacted / None) at its top in every app and
   saves it through the host, so a host doesn't draw its own.
 - MirrorMsg never sends message content: notification, conversation and
